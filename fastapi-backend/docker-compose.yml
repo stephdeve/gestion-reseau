@@ -1,0 +1,76 @@
+version: '3.8'
+
+services:
+
+  # ─── Base de données MySQL ────────────────────────────────────────────────
+  db:
+    image: mysql:8.0
+    container_name: reseau-db
+    command: --default-authentication-plugin=mysql_native_password
+    environment:
+      MYSQL_DATABASE: gestion-reseau
+      MYSQL_USER: network_user
+      MYSQL_PASSWORD: "Network@123"
+      MYSQL_ROOT_PASSWORD: rootpassword
+    volumes:
+      - mysql_data:/var/lib/mysql
+      - ./database_setup.sql:/docker-entrypoint-initdb.d/01_setup.sql
+    ports:
+      - "3306:3306"
+    networks:
+      - app-network
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "network_user", "-pNetwork@123"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  # ─── Backend FastAPI ──────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ./fastapi-backend
+      dockerfile: Dockerfile
+    container_name: reseau-backend
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: "mysql+pymysql://network_user:Network%40123@db:3306/gestion-reseau"
+      JWT_SECRET: "changeme-secret-key-256bits-super-long-random-string"
+      ACCESS_TOKEN_EXPIRE_MINUTES: "10080"
+      ALLOWED_ORIGINS: "http://localhost:5173,http://localhost:3000"
+      UPLOAD_DIR: "/app/uploads"
+      SQL_ECHO: "false"
+    volumes:
+      - uploads_data:/app/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - app-network
+    restart: unless-stopped
+
+  # ─── Frontend React ───────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./messaging-service/frontend
+      dockerfile: Dockerfile
+    container_name: reseau-frontend
+    ports:
+      - "5173:80"
+    environment:
+      VITE_API_URL: "http://localhost:8000/api"
+      VITE_WS_URL: "http://localhost:8000"
+    depends_on:
+      - backend
+    networks:
+      - app-network
+    restart: unless-stopped
+
+networks:
+  app-network:
+    driver: bridge
+
+volumes:
+  mysql_data:
+  uploads_data:
