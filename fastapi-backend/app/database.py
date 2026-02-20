@@ -57,5 +57,5 @@ def get_db_ctx() -> Generator[_Session, None, None]:
 def init_db() -> None:
     """Crée toutes les tables si elles n'existent pas."""
     # Importer tous les modèles pour que SQLAlchemy les enregistre
-    from .models import User, UserPublicKey, Conversation, Participant, Message  # noqa
+    from .models import User, UserPublicKey, Conversation, Participant, Message, Device, NetworkAccess, RouterConfig, Alert  # noqa
     Base.metadata.create_all(bind=engine)

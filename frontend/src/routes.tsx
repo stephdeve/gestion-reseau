@@ -10,6 +10,7 @@ import NetworkDashboard from './pages/network/NetworkDashboard';
 import DevicesPage from './pages/network/DevicesPage';
 import MikrotikPage from './pages/network/MikrotikPage';
 import NetworkAccessPage from './pages/network/NetworkAccessPage';
+import RoutersPage from './pages/network/RoutersPage';
 import ProfilePage from './pages/ProfilePage';
 import SettingsPage from './pages/SettingsPage';
 import { ProtectedRoute } from './components/auth/ProtectedRoute';
@@ -44,6 +45,7 @@ export const routes: RouteObject[] = [
           { path: 'network', element: <NetworkDashboard /> },
           { path: 'devices', element: <DevicesPage /> },
           { path: 'network-access', element: <NetworkAccessPage /> },
+          { path: 'routers', element: <RoutersPage /> },
           { path: 'mikrotik', element: <MikrotikPage /> },
           { path: 'profile', element: <ProfilePage /> },
           { path: 'settings', element: <SettingsPage /> },

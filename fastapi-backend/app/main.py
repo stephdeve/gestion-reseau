@@ -4,6 +4,7 @@ Remplace entièrement Spring Boot.
 """
 import os
 import logging
+import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
@@ -16,11 +17,13 @@ from dotenv import load_dotenv
 import socketio
 
 from .database import init_db, get_db_ctx
-from . import crud
+from . import crud, models
 from .seed import seed_admin_user
 from .schemas import MessageCreate
 from .api import api_router
 from .auth_utils import get_current_user_ws
+from .mikrotik_service import MikrotikService
+from .api.endpoints.alerts import _notify_admins
 
 # ─── Logging ─────────────────────────────────────────────────────────────────
 logging.basicConfig(
@@ -43,7 +46,101 @@ async def lifespan(app: FastAPI):
         logger.info("Seed admin exécuté.")
     except Exception:
         logger.exception("Seed admin: erreur")
+    stop_event = asyncio.Event()
+
+    async def _supervision_loop():
+        interval = int(os.getenv("ALERTS_INTERVAL_SECONDS", "60"))
+        cpu_threshold = int(os.getenv("ALERTS_CPU_THRESHOLD", "80"))
+        intrusion_window_seconds = int(os.getenv("ALERTS_INTRUSION_WINDOW_SECONDS", "120"))
+        while not stop_event.is_set():
+            try:
+                with get_db_ctx() as db:
+                    routers = db.query(models.RouterConfig).all()
+                    # fallback single-router mode
+                    if not routers:
+                        routers = [None]
+
+                    for r in routers:
+                        router_id = str(r.id) if r is not None else None
+                        svc = MikrotikService(router_id=r.id, db=db) if r is not None else MikrotikService()
+
+                        # 1) Router down: treat exceptions as down
+                        try:
+                            status = svc.get_router_status()
+                            if str(status.get("online", True)).lower() == "false":
+                                raise RuntimeError("offline")
+                        except Exception:
+                            if not await crud.alert_exists_recent(db, router_id=router_id, alert_type=models.AlertType.ROUTER_DOWN, seconds=300):
+                                a = await crud.create_alert(
+                                    db,
+                                    router_id=router_id,
+                                    alert_type=models.AlertType.ROUTER_DOWN,
+                                    severity=models.AlertSeverity.CRITICAL,
+                                    title="Routeur indisponible",
+                                    message=f"Le routeur MikroTik ({router_id or 'default'}) ne répond pas.",
+                                )
+                                await _notify_admins(db, title=a.title, content=a.message)
+                            continue
+
+                        # 2) CPU high
+                        try:
+                            snap = svc.get_monitoring_snapshot()
+                            cpu = snap.get("system", {}).get("cpu_load")
+                            cpu_n = int(cpu) if cpu is not None else 0
+                            if cpu_n >= cpu_threshold:
+                                if not await crud.alert_exists_recent(db, router_id=router_id, alert_type=models.AlertType.CPU_HIGH, seconds=300):
+                                    a = await crud.create_alert(
+                                        db,
+                                        router_id=router_id,
+                                        alert_type=models.AlertType.CPU_HIGH,
+                                        severity=models.AlertSeverity.WARNING,
+                                        title="CPU élevé",
+                                        message=f"CPU {cpu_n}% sur le routeur ({router_id or 'default'}). Seuil: {cpu_threshold}%.",
+                                    )
+                                    await _notify_admins(db, title=a.title, content=a.message)
+                        except Exception:
+                            pass
+
+                        # 3) Intrusion attempts via logs
+                        try:
+                            logs = svc.list_logs(topics_any=["firewall", "account", "login", "auth", "ssh"], limit=50)
+                            suspicious = []
+                            for it in logs:
+                                msg = str(it.get("message", ""))
+                                topics = str(it.get("topics", ""))
+                                if any(k in msg.lower() for k in ["login failure", "failed", "invalid", "auth failure", "bruteforce"]) or "firewall" in topics.lower():
+                                    suspicious.append(f"[{it.get('time','')} {topics}] {msg}")
+                            if suspicious:
+                                if not await crud.alert_exists_recent(db, router_id=router_id, alert_type=models.AlertType.INTRUSION, seconds=intrusion_window_seconds):
+                                    a = await crud.create_alert(
+                                        db,
+                                        router_id=router_id,
+                                        alert_type=models.AlertType.INTRUSION,
+                                        severity=models.AlertSeverity.CRITICAL,
+                                        title="Tentative d'intrusion détectée",
+                                        message="\n".join(suspicious[:10]),
+                                    )
+                                    await _notify_admins(db, title=a.title, content=a.message)
+                        except Exception:
+                            pass
+
+            except Exception:
+                logger.exception("Supervision loop: erreur")
+
+            try:
+                await asyncio.wait_for(stop_event.wait(), timeout=interval)
+            except asyncio.TimeoutError:
+                pass
+
+    task = asyncio.create_task(_supervision_loop())
+
     yield
+
+    stop_event.set()
+    try:
+        await asyncio.wait_for(task, timeout=5)
+    except Exception:
+        task.cancel()
     logger.info("Arrêt du serveur.")
 
 

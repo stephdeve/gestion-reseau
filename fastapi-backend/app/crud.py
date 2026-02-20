@@ -19,6 +19,77 @@ from .schemas import (
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Alerts
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+async def list_alerts(db: Session, skip: int = 0, limit: int = 100, acknowledged: Optional[bool] = None):
+    q = db.query(models.Alert).order_by(models.Alert.created_at.desc())
+    if acknowledged is not None:
+        q = q.filter(models.Alert.acknowledged == acknowledged)
+    return q.offset(skip).limit(limit).all()
+
+
+async def create_alert(
+    db: Session,
+    *,
+    router_id: str | None,
+    alert_type: models.AlertType,
+    severity: models.AlertSeverity,
+    title: str,
+    message: str,
+):
+    a = models.Alert(
+        router_id=str(router_id) if router_id is not None else None,
+        alert_type=alert_type,
+        severity=severity,
+        title=title,
+        message=message,
+        acknowledged=False,
+    )
+    db.add(a)
+    db.commit()
+    db.refresh(a)
+    return a
+
+
+async def acknowledge_alert(db: Session, alert_id: str) -> bool:
+    a = db.query(models.Alert).filter(models.Alert.id == alert_id).first()
+    if not a:
+        return False
+    a.acknowledged = True
+    a.updated_at = datetime.utcnow()
+    db.commit()
+    return True
+
+
+async def alert_exists_recent(db: Session, *, router_id: str | None, alert_type: models.AlertType, seconds: int = 300) -> bool:
+    cutoff = datetime.utcnow().timestamp() - seconds
+    # created_at is datetime, compare via unix_timestamp if available (mysql)
+    try:
+        q = db.query(models.Alert).filter(
+            models.Alert.alert_type == alert_type,
+            func.unix_timestamp(models.Alert.created_at) >= cutoff,
+        )
+        if router_id is None:
+            q = q.filter(models.Alert.router_id.is_(None))
+        else:
+            q = q.filter(models.Alert.router_id == str(router_id))
+        return db.query(q.exists()).scalar() or False
+    except Exception:
+        # fallback without unix_timestamp
+        q = db.query(models.Alert).filter(models.Alert.alert_type == alert_type)
+        if router_id is None:
+            q = q.filter(models.Alert.router_id.is_(None))
+        else:
+            q = q.filter(models.Alert.router_id == str(router_id))
+        a = q.order_by(models.Alert.created_at.desc()).first()
+        if not a or not a.created_at:
+            return False
+        return (datetime.utcnow() - a.created_at).total_seconds() <= seconds
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # Utilisateurs
 # ─────────────────────────────────────────────────────────────────────────────
 

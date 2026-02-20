@@ -14,6 +14,7 @@ from .conversation import (
     ConversationCreate, ConversationUpdate,
     Conversation, ConversationDetail,
 )
+from .alert import AlertOut, AlertAckRequest
 
 __all__ = [
     # user
@@ -23,4 +24,6 @@ __all__ = [
     # conversation
     "ParticipantCreate", "ParticipantOut",
     "ConversationCreate", "ConversationUpdate", "Conversation", "ConversationDetail",
+    # alerts
+    "AlertOut", "AlertAckRequest",
 ]
